@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {prepareAttachments, type PreparedAttachment} from './attachments';
 import {BloomsightError} from './error';
 import type {
-	Batch, BloomsightOptions, MailboxLimits, Send, SendBatchInput, SendMailInput, Unsubscribe,
+	Batch, BloomsightOptions, MailboxLimits, Send, SendBatchInput, SendMailInput, SyncPage, Unsubscribe, UnsyncedPage,
 } from './types';
 import {VERSION} from './version';
 
@@ -34,6 +34,8 @@ interface RequestOptions {
 	timeoutMs?: number;
 	idempotencyKey?: string;
 	query?: Record<string, string | number | undefined>;
+	/** Never wait out a 429 (the sync gates): throw it with retryAfter at once. */
+	noWait?: boolean;
 }
 
 /** Internal seam for tests: how the client waits between attempts. */
@@ -161,6 +163,32 @@ export class Bloomsight {
 		}
 	}
 
+	// ── Sync (forwarding.md §5): needs a key with the bloomsight-email-sync scope ──
+	// These never wait out the 5-minute or 12-hour gate: a call that comes too soon
+	// throws BloomsightError SYNC_TOO_SOON with `retryAfter` (seconds) and
+	// `details.nextAllowedAt`, so the caller schedules the next one.
+
+	/** Submissions that could not be forwarded to you and that you have not confirmed. Oldest first, up to 100. */
+	async getUnsynced(options: {templateId?: string} = {}): Promise<UnsyncedPage> {
+		return (await this.#request<UnsyncedPage>({method: 'GET', path: '/sync/pending', query: {templateId: options.templateId}, noWait: true})).data;
+	}
+
+	/** You saved these: `getUnsynced` stops returning them. 1 to 100 ids. */
+	async confirmSynced(ids: string[]): Promise<{confirmed: number; ignored: number}> {
+		if (!Array.isArray(ids) || ids.length < 1 || ids.length > 100) {
+			throw new BloomsightError('INVALID_IDS', 'confirmSynced takes 1 to 100 submission ids');
+		}
+		return (await this.#request<{confirmed: number; ignored: number}>({method: 'POST', path: '/sync/confirm', body: {ids}})).data;
+	}
+
+	/**
+	 * Every submission of the forwarded templates, newest first, 1,000 a call.
+	 * Keep `next` and pass it as `before` in the next call, 12 hours later.
+	 */
+	async syncAll(options: {templateId?: string; before?: string | null} = {}): Promise<SyncPage> {
+		return (await this.#request<SyncPage>({method: 'GET', path: '/sync/all', query: {templateId: options.templateId, before: options.before ?? undefined}, noWait: true})).data;
+	}
+
 	// ── Transport ────────────────────────────────────────────────────────────
 
 	/** @internal test seam */
@@ -218,6 +246,7 @@ export class Bloomsight {
 			const retryAfter = Number(response.headers.get('retry-after'));
 			const waitMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : null;
 			if (RETRY_STATUSES.has(response.status) && retryable && attempt < this.#maxRetries
+				&& !(req.noWait && response.status === 429)
 				&& (waitMs === null || waitMs <= this.#maxRetryWaitMs)) {
 				await this.#sleep(waitMs ?? this.#backoff(attempt));
 				attempt++;

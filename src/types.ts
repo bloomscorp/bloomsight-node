@@ -151,3 +151,45 @@ export interface Unsubscribe {
 	reason: 'unsubscribe' | 'manual' | 'api';
 	createdAt: string;
 }
+
+// ── Forwarding and sync (blooms.ai documentation/bloomsight/forwarding.md) ──
+
+/** One form submission, as forwarded to your server and as returned by the sync calls. */
+export interface Submission {
+	/** The submission id. Store by it: the same submission can arrive twice. */
+	id: string;
+	type: 'bloomsight.email.submission';
+	createdAt: string;
+	projectId: string;
+	template: { id: string; name: string };
+	/** The values the visitor submitted. `null` only for a submission removed by retention. */
+	data: Record<string, unknown> | null;
+	page?: string | null;
+	country?: string | null;
+	source?: 'sdk' | 'api';
+}
+
+export type UnsyncedReason = 'FAILED' | 'NO_APPROVED_ADDRESS' | 'BACKLOG_FULL' | 'FORWARDING_OFF' | 'ADDRESS_REVOKED' | 'REMOVED';
+
+export interface UnsyncedSubmission extends Submission {
+	reason: UnsyncedReason;
+	failedAt: string | null;
+}
+
+export interface UnsyncedPage {
+	/** Oldest first, up to 100. Returned on every call until confirmed with `confirmSynced`. */
+	items: UnsyncedSubmission[];
+	hasMore: boolean;
+	/** The earliest the next `getUnsynced` call is allowed (one every 5 minutes per project). */
+	nextAllowedAt: string;
+}
+
+export interface SyncPage {
+	/** Newest first, up to 1,000. */
+	items: Submission[];
+	/** Pass as `before` in the next `syncAll` call; `null` when there is nothing older. */
+	next: string | null;
+	hasMore: boolean;
+	/** The earliest the next `syncAll` call is allowed (one every 12 hours per project). */
+	nextAllowedAt: string;
+}

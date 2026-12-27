@@ -145,6 +145,57 @@ await bloomsight.removeUnsubscribe('someone@example.com');   // only when they o
 await bloomsight.getLimits();   // each mailbox: limits, used today, paused by its provider?
 ```
 
+## Forwarded submissions and sync
+
+When forwarding is switched on in blooms.ai (Bloomsight → Email → 🔌 Forwarding), every form
+submission of the templates you pick is also sent to your server, one request every 30 seconds
+at most, signed with your forwarding secret. Bloomscorp approves the address first.
+
+### Check what arrives
+
+```ts
+import express from 'express';
+import {verifyForward} from '@bloomscorp/bloomsight-node';
+
+app.post('/bloomsight', express.raw({type: 'application/json'}), async (req, res) => {
+  try {
+    const submission = verifyForward(process.env.BLOOMSIGHT_FORWARD_SECRET!, req.body, req.get('Blooms-Signature'));
+    await saveOnce(submission.id, submission);   // the same id can arrive twice
+    res.sendStatus(204);                          // any 2xx counts as delivered
+  } catch {
+    res.sendStatus(400);
+  }
+});
+```
+
+Pass the **raw** body: parsing and re-serialising the JSON changes the bytes and the signature
+no longer matches. `verifyForward` throws `INVALID_SIGNATURE`, `STALE_SIGNATURE` (more than
+5 minutes away from your clock) or `BAD_BODY`.
+
+### Catch up after your server was down
+
+These need a key with the **`bloomsight-email-sync`** scope. Only forwarded templates are included.
+
+```ts
+const bloomsight = new Bloomsight({apiKey: process.env.BLOOMSIGHT_SYNC_KEY!});
+
+// What could not be forwarded. Once every 5 minutes, 100 at a time, oldest first.
+const {items} = await bloomsight.getUnsynced();
+for (const s of items) await saveOnce(s.id, s);
+if (items.length) await bloomsight.confirmSynced(items.map(s => s.id));   // they stop coming back
+```
+
+```ts
+// Everything, 1,000 at a time, newest first. One call every 12 hours, next pages included.
+const cursor = await loadCursor();                 // null the first time
+const page = await bloomsight.syncAll({before: cursor});
+for (const s of page.items) await saveOnce(s.id, s);
+await saveCursor(page.next);                       // null when there is nothing older
+```
+
+Neither call waits out its limit. A call that comes too soon throws `SYNC_TOO_SOON` with
+`retryAfter` (seconds) and `details.nextAllowedAt`, so run them from a scheduled job.
+
 ## Errors
 
 ```ts
